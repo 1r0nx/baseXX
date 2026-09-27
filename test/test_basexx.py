@@ -102,11 +102,20 @@ def crockford_enc(data):
     return std.translate(str.maketrans(STD, CRO))
 
 
+def b32hex_enc(data):
+    # base64.b32hexencode only exists on Python 3.10+, so build it by hand:
+    # encode standard base32, then map the A-Z2-7 alphabet onto 0-9A-V.
+    std = base64.b32encode(data).decode()
+    STD = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567"
+    HEX = "0123456789ABCDEFGHIJKLMNOPQRSTUV"
+    return std.translate(str.maketrans(STD, HEX))
+
+
 # ─── round-trip cases: (name, encoded string, decoder) ─────────────────────────
 
 CASES = [
     ("base32_standard", base64.b32encode(PT).decode(),        B.decode_base32_standard),
-    ("base32_hex",      base64.b32hexencode(PT).decode(),     B.decode_base32_hex),
+    ("base32_hex",      b32hex_enc(PT),                       B.decode_base32_hex),
     ("base32_crockford", crockford_enc(PT),                   B.decode_base32_crockford),
     ("base45",          b45enc(PT),                           B.decode_base45),
     ("base58_bitcoin",  b58enc(PT, B.BASE58_BITCOIN),         B.decode_base58_bitcoin),
