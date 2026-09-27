@@ -15,13 +15,12 @@ import sys
 # ─────────────────────────────────────────────
 
 def try_decode_bytes(raw: bytes) -> str:
-    """Attempt to decode raw bytes into a readable string."""
-    for enc in ("utf-8", "latin-1", "ascii"):
-        try:
-            return raw.decode(enc)
-        except Exception:
-            pass
-    return raw.hex()
+    """Decode raw bytes into a string: UTF-8 when valid, otherwise latin-1
+    (which maps every byte, so this never fails)."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("latin-1")
 
 
 def is_printable(s: str) -> bool:
@@ -400,26 +399,49 @@ def decode_all(encoded: str):
 # ENTRY POINT
 # ─────────────────────────────────────────────
 
-if __name__ == "__main__":
-    if len(sys.argv) > 1:
-        # Command-line argument mode
-        decode_all(sys.argv[1])
-    else:
-        # Interactive mode
-        cprint("bold", "\n  ╔══════════════════════════════╗")
-        cprint("bold", "  ║     Multi-Base Decoder       ║")
-        cprint("bold", "  ║  Base32/45/58/62/64/85/91/92 ║")
-        cprint("bold", "  ╚══════════════════════════════╝")
-        print("\n  Type 'quit' to exit.\n")
+HELP = """\
+Multi-Base Decoder — auto-decode a string across 16 baseXX variants.
 
-        while True:
-            try:
-                user_input = input("  Enter encoded string: ").strip()
-                if user_input.lower() in ("quit", "exit", "q"):
-                    cprint("cyan", "\n  Goodbye!\n")
-                    break
-                if user_input:
-                    decode_all(user_input)
-            except (KeyboardInterrupt, EOFError):
-                cprint("cyan", "\n\n  Goodbye!\n")
+Usage:
+  baseXX.py <encoded_string>     decode the given string
+  baseXX.py                      interactive prompt (or read from a pipe)
+  cat file | baseXX.py           decode data piped on stdin
+  baseXX.py -h | --help          show this help
+
+Tries Base32/45/58/62/64/85/91/92 and their variants, and prints every
+result that decodes to mostly-printable text.
+"""
+
+def interactive():
+    cprint("bold", "\n  ╔══════════════════════════════╗")
+    cprint("bold", "  ║     Multi-Base Decoder       ║")
+    cprint("bold", "  ║  Base32/45/58/62/64/85/91/92 ║")
+    cprint("bold", "  ╚══════════════════════════════╝")
+    print("\n  Type 'quit' to exit.\n")
+    while True:
+        try:
+            user_input = input("  Enter encoded string: ").strip()
+            if user_input.lower() in ("quit", "exit", "q"):
+                cprint("cyan", "\n  Goodbye!\n")
                 break
+            if user_input:
+                decode_all(user_input)
+        except (KeyboardInterrupt, EOFError):
+            cprint("cyan", "\n\n  Goodbye!\n")
+            break
+
+
+if __name__ == "__main__":
+    args = sys.argv[1:]
+    if args and args[0] in ("-h", "--help"):
+        print(HELP)
+    elif args:
+        # Command-line argument mode (strip stray whitespace / trailing newline)
+        decode_all(args[0].strip())
+    elif not sys.stdin.isatty():
+        # Data piped on stdin
+        data = sys.stdin.read().strip()
+        if data:
+            decode_all(data)
+    else:
+        interactive()

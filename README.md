@@ -43,6 +43,16 @@ You can copy the script in /usr/bin and use it as a simple command
 
 ## Usage
 
+```bash
+baseXX.py <encoded_string>     # decode the given string
+baseXX.py                      # interactive prompt (or read from a pipe)
+cat file | baseXX.py           # decode data piped on stdin
+baseXX.py -h | --help          # show help
+```
+
+Leading/trailing whitespace (e.g. a trailing newline from a pipe or file) is
+stripped automatically.
+
 ### Command-line mode
 
 Pass the encoded string directly as an argument:
@@ -61,6 +71,14 @@ Output:
     → Hello World!
 
   → 1 result(s) found
+```
+
+### Pipe / stdin mode
+
+Data piped on stdin is decoded directly — handy for chaining in CTF workflows:
+
+```bash
+echo "SGVsbG8gV29ybGQh" | baseXX.py
 ```
 
 ### Interactive mode
@@ -113,3 +131,19 @@ The Base92 implementation uses the following specific rules, determined empirica
 - **Green** `✓ Encoding Name` — a decoder successfully produced a readable result
 - **Yellow** `→ decoded text` — the decoded output (truncated at 200 characters)
 - **Red** `✗ No valid decoding found` — no decoder returned a printable result
+
+---
+
+## Tests
+
+The test suite in `test/` round-trips every decoder: it encodes a known
+plaintext with an independent reference encoder, then checks the matching
+decoder recovers it.
+
+```bash
+pip install pytest
+pytest
+```
+
+Tests also run automatically on every push and pull request via GitHub Actions
+(`.github/workflows/tests.yml`).
