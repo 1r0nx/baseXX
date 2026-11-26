@@ -2,7 +2,7 @@
 """
 Multi-Base Decoder
 Attempts to decode an encoded string using Base32, Base45, Base58,
-Base62, Base64, Base85, Base91, Base92 and their variants.
+Base62, Base64, Base85, Base91, Base92, Base122 and their variants.
 """
 
 import base64
@@ -327,6 +327,237 @@ def decode_base92(s: str):
 
 
 # ─────────────────────────────────────────────
+# BASE 122
+# ─────────────────────────────────────────────
+
+# Byte values that cannot appear raw in a Base122 stream (NUL, LF, CR, ", &, \).
+BASE122_ILLEGAL = [0, 10, 13, 34, 38, 92]
+
+def decode_base122(s: str):
+    """Base122 — 7 bits per byte. Illegal bytes are written as a 2-byte codeword
+    holding the escape index plus the next 7 bits. Input is raw bytes, one
+    character per byte (latin-1), so binary data survives intact."""
+    try:
+        raw = s.encode("latin-1")
+        bits = []
+        i = 0
+        while i < len(raw):
+            if raw[i] > 127:
+                b1, b2 = raw[i], raw[i + 1]
+                i += 2
+                idx = (b1 >> 2) & 7
+                if idx != 7:  # 7 means "no escaped byte in this codeword"
+                    bits.append(f"{BASE122_ILLEGAL[idx]:07b}")
+                bits.append(f"{((b1 & 1) << 6) | (b2 & 63):07b}")
+            else:
+                bits.append(f"{raw[i]:07b}")
+                i += 1
+        stream = "".join(bits)
+        result = bytes(int(stream[k:k + 8], 2) for k in range(0, len(stream) - 7, 8))
+        return try_decode_bytes(result) if result else None
+    except Exception:
+        return None
+
+
+# ─────────────────────────────────────────────
+# BASE 36
+# ─────────────────────────────────────────────
+
+BASE36_ALPHABET = string.digits + string.ascii_uppercase
+
+def decode_base36(s: str):
+    """Base36 — 0-9 and A-Z (case-insensitive), read as one big-endian integer."""
+    try:
+        upper = s.upper()
+        if not upper or any(c not in BASE36_ALPHABET for c in upper):
+            return None
+        n = int(upper, 36)
+        if n == 0:
+            return None
+        return try_decode_bytes(n.to_bytes((n.bit_length() + 7) // 8, "big"))
+    except Exception:
+        return None
+
+
+# ─────────────────────────────────────────────
+# BASE 100
+# ─────────────────────────────────────────────
+
+# Each byte is one emoji: code point U+1F3F7 + byte value (U+1F3F7..U+1F4F6).
+BASE100_OFFSET = 0x1F3F7
+
+def _utf8_text(s: str) -> str:
+    """File and stdin input arrive as latin-1 (one char per byte). Re-read them
+    as UTF-8 when that works; a plain str from the command line is returned as is."""
+    try:
+        return s.encode("latin-1").decode("utf-8")
+    except UnicodeError:
+        return s
+
+def decode_base100(s: str):
+    """Base100 — one emoji per byte, code point = 0x1F3F7 + byte."""
+    try:
+        s = _utf8_text(s)
+        if not s:
+            return None
+        out = bytearray()
+        for c in s:
+            value = ord(c) - BASE100_OFFSET
+            if not 0 <= value <= 255:
+                return None
+            out.append(value)
+        return try_decode_bytes(bytes(out))
+    except Exception:
+        return None
+
+
+# ─────────────────────────────────────────────
+# BASE 65536
+# ─────────────────────────────────────────────
+
+# Reference: qntm/base65536. Each table is a list of inclusive [first, last]
+# code point ranges, stored as two characters per range. Table 0 carries 16
+# bits per character; table 1 carries 8 bits and may only be the last character.
+BASE65536_RANGES = [
+    '㐀䳿一黿ꄀꏿꔀꗿ𐘀𐛿𒀀𒋿𓀀𓏿𔐀𔗿𖠀𖧿𠀀𨗿',
+    'ᔀᗿ',
+]
+
+def _build_base65536():
+    table = {}  # character -> (bit count, value)
+    for r, ranges in enumerate(BASE65536_RANGES):
+        nbits = 16 - 8 * r
+        index = 0
+        for i in range(0, len(ranges), 2):
+            for cp in range(ord(ranges[i]), ord(ranges[i + 1]) + 1):
+                # The 16-bit table has its two bytes swapped (reference quirk).
+                value = 256 * (index % 256) + (index >> 8) if nbits == 16 else index
+                table[chr(cp)] = (nbits, value)
+                index += 1
+    return table
+
+BASE65536_TABLE = _build_base65536()
+
+def decode_base65536(s: str):
+    """Base65536 — 2 bytes per Unicode character, plus one optional final byte."""
+    try:
+        bits = []
+        s = _utf8_text(s)
+        for pos, c in enumerate(s):
+            nbits, value = BASE65536_TABLE[c]
+            if nbits == 8 and pos != len(s) - 1:
+                return None
+            bits.append(f"{value:0{nbits}b}")
+        stream = "".join(bits)
+        result = bytes(int(stream[k:k + 8], 2) for k in range(0, len(stream) - 7, 8))
+        return try_decode_bytes(result) if result else None
+    except Exception:
+        return None
+
+
+# ─────────────────────────────────────────────
+# BASE 85 — Z85 (ZeroMQ)
+# ─────────────────────────────────────────────
+
+Z85_ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-:+=^!/*?&<>()[]{}@%$#"
+
+def decode_z85(s: str):
+    """Z85 — 5 characters per 4 bytes (big-endian), ZeroMQ alphabet."""
+    try:
+        if not s or len(s) % 5:
+            return None
+        index = {c: i for i, c in enumerate(Z85_ALPHABET)}
+        out = bytearray()
+        for k in range(0, len(s), 5):
+            value = 0
+            for c in s[k:k + 5]:
+                value = value * 85 + index[c]  # KeyError on invalid character
+            if value > 0xFFFFFFFF:
+                return None
+            out += value.to_bytes(4, "big")
+        return try_decode_bytes(bytes(out))
+    except Exception:
+        return None
+
+
+# ─────────────────────────────────────────────
+# Z-BASE-32
+# ─────────────────────────────────────────────
+
+ZBASE32_ALPHABET = "ybndrfg8ejkmcpqxot1uwisza345h769"
+
+def decode_zbase32(s: str):
+    """z-base-32 (Zimmermann) — 5 bits per character, MSB first, no padding.
+    Leftover bits must be fewer than 5 and zero."""
+    try:
+        bits = "".join(f"{ZBASE32_ALPHABET.index(c):05b}" for c in s.lower())
+        n_bytes, pad = divmod(len(bits), 8)
+        if not n_bytes or pad > 4 or bits[n_bytes * 8:].strip("0"):
+            return None
+        result = bytes(int(bits[k:k + 8], 2) for k in range(0, n_bytes * 8, 8))
+        return try_decode_bytes(result)
+    except Exception:
+        return None
+
+
+# ─────────────────────────────────────────────
+# UUENCODE / XXENCODE
+# ─────────────────────────────────────────────
+
+XXENCODE_ALPHABET = "+-0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+
+def _uu_value(c: str):
+    """uuencode characters are chr(32..96); 0 is written as a space or backtick."""
+    o = ord(c)
+    return (o - 32) & 63 if 32 <= o <= 96 else None
+
+def _xx_value(c: str):
+    i = XXENCODE_ALPHABET.find(c)
+    return i if i >= 0 else None
+
+def _decode_line_codec(s: str, char_value):
+    """Shared by uuencode and xxencode. Each line starts with a character giving
+    its byte count n, then 4 characters encode every 3 bytes (6 bits each).
+    Lines must have exactly the length implied by n. begin/end lines are skipped."""
+    out = bytearray()
+    for line in s.splitlines():
+        if not line.strip() or line.startswith("begin ") or line.strip() == "end":
+            continue
+        n = char_value(line[0])
+        body = line[1:]
+        if n is None or len(body) != 4 * ((n + 2) // 3):
+            return None
+        chunk = bytearray()
+        for k in range(0, len(body), 4):
+            v = [char_value(c) for c in body[k:k + 4]]
+            if None in v:
+                return None
+            chunk += bytes([
+                (v[0] << 2) | (v[1] >> 4),
+                ((v[1] & 15) << 4) | (v[2] >> 2),
+                ((v[2] & 3) << 6) | v[3],
+            ])
+        out += chunk[:n]
+    return bytes(out) if out else None
+
+def decode_uuencode(s: str):
+    """uuencode (Unix-to-Unix encoding, as in mail and Usenet)."""
+    try:
+        result = _decode_line_codec(s, _uu_value)
+        return try_decode_bytes(result) if result else None
+    except Exception:
+        return None
+
+def decode_xxencode(s: str):
+    """xxencode — like uuencode, with the alphabet +-0-9A-Za-z."""
+    try:
+        result = _decode_line_codec(s, _xx_value)
+        return try_decode_bytes(result) if result else None
+    except Exception:
+        return None
+
+
+# ─────────────────────────────────────────────
 # MAIN ENGINE
 # ─────────────────────────────────────────────
 
@@ -348,6 +579,14 @@ DECODERS = [
     ("Base85 Plain",      decode_base85_plain),
     ("Base91",            decode_base91),
     ("Base92",            decode_base92),
+    ("Base122",           decode_base122),
+    ("Base36",            decode_base36),
+    ("Base100",           decode_base100),
+    ("Base65536",         decode_base65536),
+    ("Z85",               decode_z85),
+    ("z-base-32",         decode_zbase32),
+    ("uuencode",          decode_uuencode),
+    ("xxencode",          decode_xxencode),
 ]
 
 COLORS = {
@@ -400,23 +639,30 @@ def decode_all(encoded: str):
 # ─────────────────────────────────────────────
 
 HELP = """\
-Multi-Base Decoder — auto-decode a string across 16 baseXX variants.
+Multi-Base Decoder — auto-decode a string across 24 baseXX variants.
 
 Usage:
   baseXX.py <encoded_string>     decode the given string
+  baseXX.py -f <file>            decode the contents of a file
+  baseXX.py -                    decode data piped on stdin (explicit)
   baseXX.py                      interactive prompt (or read from a pipe)
   cat file | baseXX.py           decode data piped on stdin
   baseXX.py -h | --help          show this help
 
-Tries Base32/45/58/62/64/85/91/92 and their variants, and prints every
-result that decodes to mostly-printable text.
+Tries Base32/36/45/58/62/64/85/91/92/100/122/65536, z-base-32, Z85, uu/xxencode
+and their variants, and prints every result that decodes to mostly-printable text.
 """
 
+def load_input(raw: bytes) -> str:
+    """Strip surrounding ASCII whitespace, then map each byte to one character
+    (latin-1) so raw binary input such as Base122 is read byte for byte."""
+    return raw.strip(b" \t\r\n\x0b\x0c").decode("latin-1")
+
 def interactive():
-    cprint("bold", "\n  ╔══════════════════════════════╗")
-    cprint("bold", "  ║     Multi-Base Decoder       ║")
-    cprint("bold", "  ║  Base32/45/58/62/64/85/91/92 ║")
-    cprint("bold", "  ╚══════════════════════════════╝")
+    cprint("bold", "\n  ╔═══════════════════════════════════╗")
+    cprint("bold", "  ║        Multi-Base Decoder         ║")
+    cprint("bold", "  ║  Base32 .. Base65536 · 24 codecs  ║")
+    cprint("bold", "  ╚═══════════════════════════════════╝")
     print("\n  Type 'quit' to exit.\n")
     while True:
         try:
@@ -435,12 +681,25 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     if args and args[0] in ("-h", "--help"):
         print(HELP)
+    elif args and args[0] in ("-f", "--file"):
+        if len(args) != 2:
+            print("baseXX: usage: baseXX.py -f <file>", file=sys.stderr)
+            sys.exit(2)
+        try:
+            with open(args[1], "rb") as fh:
+                decode_all(load_input(fh.read()))
+        except OSError as e:
+            print(f"baseXX: cannot read {args[1]}: {e.strerror}", file=sys.stderr)
+            sys.exit(1)
+    elif args == ["-"]:
+        # Explicit stdin: baseXX.py -  (e.g. cat file | baseXX.py -)
+        decode_all(load_input(sys.stdin.buffer.read()))
     elif args:
         # Command-line argument mode (strip stray whitespace / trailing newline)
         decode_all(args[0].strip())
     elif not sys.stdin.isatty():
         # Data piped on stdin
-        data = sys.stdin.read().strip()
+        data = load_input(sys.stdin.buffer.read())
         if data:
             decode_all(data)
     else:

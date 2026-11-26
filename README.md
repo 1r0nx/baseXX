@@ -1,6 +1,6 @@
 # Multi-Base Decoder
 
-A command-line Python tool that takes an encoded string as input and automatically attempts to decode it against **16 encoding variants** spanning Base32 through Base92. Only successful, human-readable results are displayed — making it especially useful for CTF challenges, reverse engineering, and quick forensic analysis.
+A command-line Python tool that takes an encoded string as input and automatically attempts to decode it against **24 encoding variants** spanning Base32 through Base65536. Only successful, human-readable results are displayed — making it especially useful for CTF challenges, reverse engineering, and quick forensic analysis.
 
 ---
 
@@ -24,6 +24,16 @@ A command-line Python tool that takes an encoded string as input and automatical
 | Base85 | Plain | Ascii85 without `<~` `~>` delimiters |
 | Base91 | — | Compact encoding using 91 printable characters |
 | Base92 | — | Pair-based encoding, divisor 91, 13 bits per pair |
+| Base122 | — | 7 bits per byte; NUL, LF, CR, `"`, `&`, `\` are escaped (binary-safe, used in CTF text files) |
+| Base36 | — | `0-9` and `A-Z` (case-insensitive), one big-endian integer |
+| Base100 | — | One emoji per byte: code point U+1F3F7 + byte |
+| Base65536 | — | 16 bits per Unicode character (qntm reference), optional final 8-bit character |
+| Z85 | — | ZeroMQ Base85 variant: 5 characters per 4 bytes |
+| z-base-32 | — | Zimmermann's human-oriented base32, lowercase, no padding |
+| uuencode | — | Unix-to-Unix encoding (mail, Usenet); `begin`/`end` lines optional |
+| xxencode | — | Same layout as uuencode, alphabet `+-0-9A-Za-z` |
+
+Geohash was deliberately left out: it decodes to coordinates, not to bytes, so it does not fit the text output.
 
 ---
 
@@ -45,6 +55,8 @@ You can copy the script in /usr/bin and use it as a simple command
 
 ```bash
 baseXX.py <encoded_string>     # decode the given string
+baseXX.py -f <file>            # decode the contents of a file
+baseXX.py -                    # decode data piped on stdin (explicit)
 baseXX.py                      # interactive prompt (or read from a pipe)
 cat file | baseXX.py           # decode data piped on stdin
 baseXX.py -h | --help          # show help
@@ -73,13 +85,28 @@ Output:
   → 1 result(s) found
 ```
 
+### File mode
+
+Decode the contents of a file with `-f` / `--file`. The file is read as raw
+bytes, so binary encodings such as Base122 work directly:
+
+```bash
+baseXX.py -f mybirthday.txt
+```
+
 ### Pipe / stdin mode
 
-Data piped on stdin is decoded directly — handy for chaining in CTF workflows:
+Data piped on stdin is decoded directly — handy for chaining in CTF workflows.
+`-` makes the stdin read explicit:
 
 ```bash
 echo "SGVsbG8gV29ybGQh" | baseXX.py
+cat mybirthday.txt | baseXX.py -
 ```
+
+Stdin and files are read as raw bytes, and only surrounding ASCII whitespace
+is stripped. A leading or trailing space that is part of Base122 data would
+therefore be lost.
 
 ### Interactive mode
 
