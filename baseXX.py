@@ -6,6 +6,7 @@ Base62, Base64, Base85, Base91, Base92, Base122 and their variants.
 """
 
 import base64
+import os
 import string
 import sys
 
@@ -371,7 +372,10 @@ def decode_base36(s: str):
         upper = s.upper()
         if not upper or any(c not in BASE36_ALPHABET for c in upper):
             return None
-        n = int(upper, 36)
+        # Manual loop: int(s, 36) hits Python's int string-length limit on long input
+        n = 0
+        for c in upper:
+            n = n * 36 + BASE36_ALPHABET.index(c)
         if n == 0:
             return None
         return try_decode_bytes(n.to_bytes((n.bit_length() + 7) // 8, "big"))
@@ -602,9 +606,12 @@ def cprint(color: str, text: str):
     print(f"{COLORS.get(color, '')}{text}{COLORS['reset']}")
 
 
-def decode_all(encoded: str):
+def decode_all(encoded: str, full: bool = False):
     cprint("bold", f"\n{'═'*60}")
-    cprint("cyan",  f"  Input string : {encoded[:80]}{'...' if len(encoded) > 80 else ''}")
+    if full:
+        cprint("cyan", f"  Input string : {encoded}")
+    else:
+        cprint("cyan",  f"  Input string : {encoded[:80]}{'...' if len(encoded) > 80 else ''}")
     cprint("bold", f"{'═'*60}\n")
 
     found = 0
@@ -621,7 +628,10 @@ def decode_all(encoded: str):
 
             found += 1
             cprint("green", f"  ✓ {name}")
-            cprint("yellow", f"    → {result[:200]}{'...' if len(result) > 200 else ''}")
+            if full:
+                cprint("yellow", f"    → {result}")
+            else:
+                cprint("yellow", f"    → {result[:200]}{'...' if len(result) > 200 else ''}")
             print()
 
     if found == 0:
@@ -648,6 +658,7 @@ Usage:
   baseXX.py                      interactive prompt (or read from a pipe)
   cat file | baseXX.py           decode data piped on stdin
   baseXX.py -h | --help          show this help
+  add --full to any form above   print the whole decoded text (default: 200 chars)
 
 Tries Base32/36/45/58/62/64/85/91/92/100/122/65536, z-base-32, Z85, uu/xxencode
 and their variants, and prints every result that decodes to mostly-printable text.
@@ -658,7 +669,7 @@ def load_input(raw: bytes) -> str:
     (latin-1) so raw binary input such as Base122 is read byte for byte."""
     return raw.strip(b" \t\r\n\x0b\x0c").decode("latin-1")
 
-def interactive():
+def interactive(full: bool = False):
     cprint("bold", "\n  ╔═══════════════════════════════════╗")
     cprint("bold", "  ║        Multi-Base Decoder         ║")
     cprint("bold", "  ║  Base32 .. Base65536 · 24 codecs  ║")
@@ -671,14 +682,27 @@ def interactive():
                 cprint("cyan", "\n  Goodbye!\n")
                 break
             if user_input:
-                decode_all(user_input)
+                decode_all(user_input, full)
         except (KeyboardInterrupt, EOFError):
             cprint("cyan", "\n\n  Goodbye!\n")
             break
 
 
+def argv_text(arg: str) -> str:
+    """Arguments that are not valid UTF-8 are read as latin-1 bytes, like file input."""
+    try:
+        arg.encode("utf-8")
+        return arg
+    except UnicodeEncodeError:
+        return os.fsencode(arg).decode("latin-1")
+
+
 if __name__ == "__main__":
-    args = sys.argv[1:]
+    # Never crash on a character the terminal cannot show: print it escaped instead.
+    sys.stdout.reconfigure(errors="backslashreplace")
+    args = [argv_text(a) for a in sys.argv[1:]]
+    full = "--full" in args  # print the whole result, not the first 200 chars
+    args = [a for a in args if a != "--full"]
     if args and args[0] in ("-h", "--help"):
         print(HELP)
     elif args and args[0] in ("-f", "--file"):
@@ -687,20 +711,20 @@ if __name__ == "__main__":
             sys.exit(2)
         try:
             with open(args[1], "rb") as fh:
-                decode_all(load_input(fh.read()))
+                decode_all(load_input(fh.read()), full)
         except OSError as e:
             print(f"baseXX: cannot read {args[1]}: {e.strerror}", file=sys.stderr)
             sys.exit(1)
     elif args == ["-"]:
         # Explicit stdin: baseXX.py -  (e.g. cat file | baseXX.py -)
-        decode_all(load_input(sys.stdin.buffer.read()))
+        decode_all(load_input(sys.stdin.buffer.read()), full)
     elif args:
         # Command-line argument mode (strip stray whitespace / trailing newline)
-        decode_all(args[0].strip())
+        decode_all(args[0].strip(), full)
     elif not sys.stdin.isatty():
         # Data piped on stdin
         data = load_input(sys.stdin.buffer.read())
         if data:
-            decode_all(data)
+            decode_all(data, full)
     else:
-        interactive()
+        interactive(full)

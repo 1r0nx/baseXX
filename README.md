@@ -60,6 +60,7 @@ baseXX.py -                    # decode data piped on stdin (explicit)
 baseXX.py                      # interactive prompt (or read from a pipe)
 cat file | baseXX.py           # decode data piped on stdin
 baseXX.py -h | --help          # show help
+baseXX.py <...> --full         # print the whole decoded text (default: first 200 chars)
 ```
 
 Leading/trailing whitespace (e.g. a trailing newline from a pipe or file) is

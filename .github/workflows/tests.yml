@@ -6,8 +6,11 @@ on:
 
 jobs:
   pytest:
-    runs-on: ubuntu-latest
+    # Pinned: ubuntu-latest moved to 24.04, which no longer ships a prebuilt
+    # Python 3.8, so the "Set up Python 3.8" step failed before any test ran.
+    runs-on: ubuntu-22.04
     strategy:
+      fail-fast: false  # one failing Python version must not cancel the others
       matrix:
         python-version: ["3.8", "3.11", "3.12"]
     steps:

@@ -342,6 +342,12 @@ def test_base36_rejects_bad_input():
     assert B.decode_base36("0") is None          # zero has no bytes
 
 
+def test_base36_long_input_is_not_lost():
+    # longer than Python's int(str) digit limit (4300 digits on 3.11+)
+    data = b"\x01" + bytes(range(256)) * 20
+    assert B.decode_base36(b36enc(data)) == B.try_decode_bytes(data)
+
+
 def test_base36_is_case_insensitive():
     assert B.decode_base36("3e") == B.decode_base36("3E")
 
@@ -399,9 +405,100 @@ def test_xxencode_rejects_char_outside_alphabet():
     assert B.decode_xxencode("#" + "ABCD") is None
 
 
+def test_full_output_is_not_truncated(capsys):
+    text = "a" * 300
+    B.decode_all(b64enc_text(text), full=True)
+    assert text in capsys.readouterr().out
+
+
+def test_default_output_is_truncated(capsys):
+    text = "a" * 300
+    B.decode_all(b64enc_text(text), full=False)
+    out = capsys.readouterr().out
+    assert text not in out and "..." in out
+
+
+def b64enc_text(text):
+    return base64.b64encode(text.encode()).decode()
+
+
 @pytest.mark.parametrize("text", ["Hello World!", "The quick brown fox", "ir0nx{flag}"])
 def test_plain_text_is_not_decoded_by_new_codecs(text):
     # prose must not produce output from the new decoders (filtering)
     for decoder in NEW_DECODERS:
         assert decoder(text) is None, decoder.__name__
     assert not B.is_printable("")
+
+
+# ─── command-line behaviour (run the real script in a subprocess) ───────────────
+
+import subprocess
+
+SCRIPT = os.path.join(os.path.dirname(__file__), "..", "baseXX.py")
+
+
+def run_cli(*args, stdin=b""):
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    return subprocess.run([sys.executable, SCRIPT, *args], input=stdin,
+                          capture_output=True, env=env, timeout=60)
+
+
+def plain(out: bytes) -> str:
+    return out.decode("utf-8", "replace").replace("\x1b", "")
+
+
+def test_cli_file_base122(tmp_path):
+    f = tmp_path / "flag.txt"
+    f.write_bytes(b122enc(b"ir0nx{cli_ok}").encode("latin-1") + b"\n")
+    r = run_cli("-f", str(f))
+    assert r.returncode == 0
+    assert "✓ Base122" in plain(r.stdout) and "ir0nx{cli_ok}" in plain(r.stdout)
+
+
+def test_cli_stdin_dash_and_pipe():
+    data = b122enc(b"ir0nx{stdin}").encode("latin-1")
+    for args in (["-"], []):
+        r = run_cli(*args, stdin=data + b"\n")
+        assert "ir0nx{stdin}" in plain(r.stdout), args
+
+
+def test_cli_full_flag_in_any_position(tmp_path):
+    text = "x" * 300
+    f = tmp_path / "long.txt"
+    f.write_bytes(base64.b64encode(text.encode()))
+    for args in (["--full", "-f", str(f)], ["-f", str(f), "--full"]):
+        r = run_cli(*args)
+        assert text in plain(r.stdout), args
+
+
+def test_cli_missing_file_reports_error(tmp_path):
+    r = run_cli("-f", str(tmp_path / "nope.txt"))
+    assert r.returncode == 1
+    assert b"cannot read" in r.stderr and b"Traceback" not in r.stderr
+
+
+def test_cli_directory_reports_error(tmp_path):
+    r = run_cli("-f", str(tmp_path))
+    assert r.returncode == 1
+    assert b"cannot read" in r.stderr and b"Traceback" not in r.stderr
+
+
+def test_cli_flag_without_path_is_usage_error():
+    r = run_cli("-f")
+    assert r.returncode == 2
+    assert b"usage" in r.stderr
+
+
+def test_cli_empty_file_does_not_crash(tmp_path):
+    f = tmp_path / "empty.txt"
+    f.write_bytes(b"  \n\t\n")
+    r = run_cli("-f", str(f))
+    assert r.returncode == 0 and b"Traceback" not in r.stderr
+    assert "No valid decoding" in plain(r.stdout)
+
+
+def test_cli_non_utf8_argument_does_not_crash():
+    # raw bytes in argv that are not valid UTF-8
+    r = subprocess.run([sys.executable, SCRIPT, b"\xff\xfe\x80"],
+                       capture_output=True, stdin=subprocess.DEVNULL, timeout=60)
+    assert r.returncode == 0 and b"Traceback" not in r.stderr
